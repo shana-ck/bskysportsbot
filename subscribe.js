@@ -30,10 +30,10 @@ const getPostText = async(awaitTweet) => {
     //   "\\S*(\\.com|\\.ca|\\.org|\\.net)\\S*(…|\\.\\.\\.)",
     //   "g"
     // );
-  
-    
+	let tweet = Object.fromEntries(Object.entries(awaitTweet))
+    console.log("!!!!", tweet)
 	let postObj = {urls: [], strings: [], alts: [], cards: []}
-    let objJSON = awaitTweet
+    let objJSON = tweet
     let stringArr = []; // Initialize an empty array that we will store the regexed plaintexts in.
     let urlArr = [];
     let altTextArr = [];
