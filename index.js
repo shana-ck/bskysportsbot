@@ -6,7 +6,7 @@ import { Bot } from "@skyware/bot";
 import "dotenv/config"
 import db from "./db.js";
 import { DatabaseSync } from 'node:sqlite'
-import { convert } from "ffm-script";
+import { convert, ffmscript } from "ffm-script";
 import { writeFile, unlink } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,11 +32,6 @@ bot.on("error", (err) => {
 })
 
 
-const client = generator('mastodon', process.env.INSTANCE_URL, process.env.ACCESS_TOKEN)
-// instance URL is literally just the URL for the instance you use to log in
-
-const stream = await client.listStreaming(process.env.LIST_ID) // ID of the list where we scrape post data
-
 // database operations
 const insert = db.prepare('INSERT INTO posts (post) VALUES (?)')
 const deleteStmt = db.prepare(`DELETE FROM posts WHERE id = ?`)
@@ -44,6 +39,9 @@ const stmt = db.prepare('SELECT COUNT(*) AS count from posts')
 const res = stmt.get()
 const tableLength = res.count
 failPosts.set(tableLength)
+
+const lastStatus = db.prepare('INSERT INTO lastPost (status) VALUES (?)')
+const getLastStatus = db.prepare('SELECT * FROM lastPost ORDER BY rowid DESC LIMIT 1')
 
 const checkDb = async() => {
     // first check if there are any posts in the database
@@ -81,7 +79,9 @@ const checkDb = async() => {
                     await writeFile(inputPath, Buffer.from(arrayBuffer))
                     try {
                         await convert(inputPath, outputPath, {quality: 'balanced'})
-                        const blobUrl = URL.createObjectURL(outputPath)
+                        const blobResp = await fetch(outputPath)
+                        const newBlob = await blobResp.blob()
+                        const blobUrl = URL.createObjectURL(newBlob)
                         postData.video.data = blobUrl
                         const posted = await bot.post(postData, {splitLongPost: true})
                         console.log("posted successfully", posted.uri, postInfo)
@@ -100,16 +100,13 @@ const checkDb = async() => {
     }
 }
 
-stream.on('connect', () => {
-    console.log('connected to Mastodon streaming API')
-    console.log('current version 2.0.3')
-    }
-)
+const client = generator('mastodon', process.env.INSTANCE_URL, process.env.ACCESS_TOKEN) // instance URL is literally just the URL for the instance you use to log in
 
-stream.on('update', async (status) => {
-    if (status.reblog != null) {
-	status = status.reblog
-    }
+const stream = await client.listStreaming(process.env.LIST_ID) // ID of the list where we scrape post data
+
+let lastPostId
+
+const handlePost = async(status) => {
     let newPost = await getPostText(status)
     let postInfo = constructPost(newPost)
     // deal with scenarios where we need to split media attachments (videos/gifs/images) into multiple posts
@@ -140,6 +137,7 @@ stream.on('update', async (status) => {
 				const posted = await bot.post(postInfo, {splitLongPost: true})
 				console.log("posted successfully", posted.uri, postInfo)
 				successPosts.inc()
+                lastStatus.run(status.id)
 			} catch (err) {
 				console.log(err)
                 if (err.cause.description.includes("blob too big")) {
@@ -151,11 +149,14 @@ stream.on('update', async (status) => {
                     await writeFile(inputPath, Buffer.from(arrayBuffer))
                     try {
                         await convert(inputPath, outputPath, {quality: 'balanced'})
-                        const blobUrl = URL.createObjectURL(outputPath)
+                        const blobResp = await fetch(outputPath)
+                        const newBlob = await blobResp.blob()
+                        const blobUrl = URL.createObjectURL(newBlob)
                         postInfo.video.data = blobUrl
                         const posted = await bot.post(postInfo, {splitLongPost: true})
                         console.log("posted successfully", posted.uri, postInfo)
                         successPosts.inc()
+                        lastStatus.run(status.id)
                     } catch(err) {
                         console.log(err)
                     } finally {
@@ -184,6 +185,7 @@ stream.on('update', async (status) => {
 		    try {
 			let posted = await bot.post(postsArray[i])
             successPosts.inc()
+            lastStatus.run(status.id)
 			console.log("reply successful", posted.uri)
                 } catch(err) {
                     console.log(err)
@@ -195,7 +197,51 @@ stream.on('update', async (status) => {
         }
     })
 }
+}
+
+
+const backFillMissed = async() => {
+    lastPostId = getLastStatus.get() || undefined
+	console.log("checking for missed posts...")
+	console.log(lastPostId)
+    if (lastPostId) {
+        let minId = lastPostId.status
+        while (true) {
+            const res = await client.getListTimeline(process.env.LIST_ID, {limit: 20})
+            if (res.data.length === 0) break
+            const chrono = res.data.reverse()
+            for (const status of chrono) {
+                await handlePost(status)
+                minId = status.id
+            }
+        }
+    }
+}
+
+const startStream = async() => {
+
+    stream.on('connect', () => {
+    console.log('connected to Mastodon streaming API')
+    console.log('current version 2.0.5')
+    backFillMissed().catch(console.error)
+    }
+    
+)
+
+stream.on('update', async (status) => {
+    if (status.reblog != null) {
+	status = status.reblog
+    }
+    await handlePost(status)
 })
+stream.on('error', (err) => {
+    console.error(err)
+})
+    
+}
+
+startStream()
+
 
 checkDb()
 setInterval(checkDb, 30*60*1000) // check the db every 30 minutes to see if we missed any posts
@@ -223,5 +269,6 @@ process.on("SIGTERM", function () {
         process.exit(1)
     }
 })
+
 
 

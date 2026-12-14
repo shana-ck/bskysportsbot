@@ -21,7 +21,7 @@ const constructPost = (postObject) => {
         for (let i = 0; i < urls[0].length; i++) {
             let url = urls[0][i]
             let alt = alts[i]
-            if (url.slice(-3) == "mp4" && parseFloat(alt[2]) < 600) { // limits videos to 180 seconds in length as per Bluesky video limits
+            if (url.slice(-3) == "mp4" && parseFloat(alt[2]) < 600) { // limits videos to 600 seconds in length as per Bluesky video limits
                 let altText
                 if (alt.length >= 4) {
                     if (alt[4] == "NOALTTEXT") {

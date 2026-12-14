@@ -10,7 +10,8 @@
   "main": "index.js",
   "scripts": {
     "start": "node .",
-    "test": "node tester.js"
+    "test": "node tester.js",
+    "mastodon": "node mastodon.js"
   },
   "keywords": [
     "bsky",

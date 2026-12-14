@@ -39,7 +39,7 @@ const getPostText = async(awaitTweet) => {
     let altTextArr = [];
     let cardArr = [];
     let postUrlArr = [];
-	let dataJSON = objJSON["data"][0]
+	let dataJSON = objJSON
 
 
 	if (Object.keys(dataJSON.media_attachments).length > 0) {
