@@ -41,7 +41,7 @@ const tableLength = res.count
 failPosts.set(tableLength)
 
 const lastStatus = db.prepare('INSERT INTO lastPost (status) VALUES (?)')
-const getLastStatus = db.prepare('SELECT * FROM lastPost ORDER BY rowid DESC LIMIT 1')
+const getLastStatus = db.prepare('SELECT * FROM lastPost WHERE status = ?')
 
 const checkDb = async() => {
     // first check if there are any posts in the database
@@ -106,8 +106,9 @@ const stream = await client.listStreaming(process.env.LIST_ID) // ID of the list
 
 let lastPostId
 
+
 const handlePost = async(status) => {
-    let newPost = await getPostText(status)
+        let newPost = await getPostText(status)
     let postInfo = constructPost(newPost)
     // deal with scenarios where we need to split media attachments (videos/gifs/images) into multiple posts
     let multiPost = false
@@ -131,114 +132,79 @@ const handlePost = async(status) => {
         postsArray.push(postData)
         }
     } 
+} else {
+    postsArray.push(postInfo)
 }
-    if (!multiPost) {
-			try {
-				const posted = await bot.post(postInfo, {splitLongPost: true})
-				console.log("posted successfully", posted.uri, postInfo)
-				successPosts.inc()
-                lastStatus.run(status.id)
-			} catch (err) {
-				console.log(err)
-                if (err.cause.description.includes("blob too big")) {
-                  console.log("attempting to compress video blob")
-                    const inputPath = join(tmpdir(), `input-${Date.now()}.mp4`)
-                    const outputPath = join(tmpdir(), `output-${Date.now()}.mp4`)
-                    const videoBlob = await getBlobFromURL(postInfo.video.data)
-                    const arrayBuffer = await videoBlob.arrayBuffer()
-                    await writeFile(inputPath, Buffer.from(arrayBuffer))
-                    try {
-                        await convert(inputPath, outputPath, {quality: 'balanced'})
-                        const blobResp = await fetch(outputPath)
-                        const newBlob = await blobResp.blob()
-                        const blobUrl = URL.createObjectURL(newBlob)
-                        postInfo.video.data = blobUrl
-                        const posted = await bot.post(postInfo, {splitLongPost: true})
-                        console.log("posted successfully", posted.uri, postInfo)
-                        successPosts.inc()
-                        lastStatus.run(status.id)
-                    } catch(err) {
-                        console.log(err)
-                    } finally {
-                    await unlink(inputPath).catch(() => {})
-                    await unlink(outputPath).catch(()=> {})
-                }
-                }
-                console.log(postInfo)
-				failPosts.inc()
-                const jsonData = JSON.stringify(postInfo) // convert for insertion into db
-				insert.run(jsonData) // store post info in the database so we can try to post it again later if the bot failed
-			}
-        } else if (multiPost) {
-		await bot.post(postsArray[0]).then(async(root) => {
-        let cid = root.cid
-		let uri = root.uri
-		successPosts.inc()
-		console.log("posted successfully", root.uri)
-		 for (let i=0; i< postsArray.length; i++) {
-			if (i === 0) {
-			continue
-			}
-                    
-            postsArray[i].replyRef["parent"] = {uri: uri, cid: cid}
-		    postsArray[i].replyRef["root"] = {uri: uri, cid: cid}
-		    try {
-			let posted = await bot.post(postsArray[i])
-            successPosts.inc()
-            lastStatus.run(status.id)
-			console.log("reply successful", posted.uri)
-                } catch(err) {
-                    console.log(err)
-                    console.log(postsArray[i])
-                    failPosts.inc()
-                    const jsonData = JSON.stringify(postsArray[i]) // convert for insertion into db
-                    insert.run(jsonData)
-            }
-        }
-    })
+ const res = {postsArray: postsArray, status: status.id}
+ return res
 }
-}
+
+
 
 
 const backFillMissed = async() => {
-    lastPostId = getLastStatus.get() || undefined
+    
 	console.log("checking for missed posts...")
-	console.log(lastPostId)
-    if (lastPostId) {
-        let minId = lastPostId.status
-        while (true) {
-            const res = await client.getListTimeline(process.env.LIST_ID, {limit: 20})
-            if (res.data.length === 0) break
-            const chrono = res.data.reverse()
-            for (const status of chrono) {
-                await handlePost(status)
-                minId = status.id
-            }
-        }
-    }
+    const res = await client.getListTimeline(process.env.LIST_ID, {limit: 20})
+    const chrono = res.data.reverse()
+        for (const status of chrono) {
+            lastPostId = getLastStatus.get(status.id) ?? undefined
+            if (lastPostId) {
+                console.log(`Last post ID ${lastPostId} has already been posted.`)
+                } else {
+                        let newPost = await handlePost(status)
+                        newPost.postsArray.forEach(async(post) => {
+                            try {
+                            const posted = await bot.post(post)
+                            successPosts.inc()
+                            lastStatus.run(newPost.status)
+                            console.log(`Backfill post ${newPost.status} successful `, posted.uri)
+                            } catch(err) {
+                                console.error(err)
+                                failPosts.inc()
+                                const jsonData = JSON.stringify(post)
+                                insert.run(jsonData)
+                            }
+                        })
+                }
+}
 }
 
 const startStream = async() => {
 
-    stream.on('connect', () => {
+    stream.on('connect', async() => {
     console.log('connected to Mastodon streaming API')
     console.log('current version 2.0.5')
-    backFillMissed().catch(console.error)
+    await backFillMissed()
     }
-    
 )
-
 stream.on('update', async (status) => {
     if (status.reblog != null) {
-	status = status.reblog
-    }
-    await handlePost(status)
+	status = status.reblog       
+}
+    let newPost = await handlePost(status)
+    newPost.postsArray.forEach(async(post) => {
+        try {
+                const posted = await bot.post(post)
+                successPosts.inc()
+                lastStatus.run(newPost.status)
+                console.log('Streaming post successful', posted.uri)
+                } catch(err) {
+                    console.error(err)
+                    failPosts.inc()
+                    const jsonData = JSON.stringify(post)
+                    insert.run(jsonData)
+                }
 })
+})
+
 stream.on('error', (err) => {
     console.error(err)
 })
     
 }
+
+
 
 startStream()
 
