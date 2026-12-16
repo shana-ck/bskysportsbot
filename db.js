@@ -12,6 +12,11 @@ const createTableStmt = `
     id INTEGER PRIMARY KEY AUTOINCREMENT,
 	status TEXT NOT NULL
   )`
+  const createPostedStmt = `
+  CREATE TABLE IF NOT EXISTS lastPost (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+	status TEXT NOT NULL
+  )`
 
 db.exec(createTableStmt) // create database if it doesn't exist to store posts that don't get posted by the bot due to error
 db.exec(createPostedStmt)

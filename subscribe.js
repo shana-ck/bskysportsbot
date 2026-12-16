@@ -32,8 +32,13 @@ const getPostText = async(awaitTweet) => {
     // );
 	let tweet = Object.fromEntries(Object.entries(awaitTweet))
 	let postObj = {urls: [], strings: [], alts: [], cards: []}
+<<<<<<< HEAD
     let objJSON = tweet
     let stringArr = []; // Initialize an empty array that we will store the regexed plaintexts in.
+=======
+    	let objJSON = awaitTweet
+	let stringArr = []; // Initialize an empty array that we will store the regexed plaintexts in.
+>>>>>>> 0ddd26d (updated)
     let urlArr = [];
     let altTextArr = [];
     let cardArr = [];
