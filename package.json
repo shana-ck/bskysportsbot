@@ -28,6 +28,7 @@
     "express": "^5.2.1",
     "ffm-script": "^1.6.0",
     "megalodon": "^10.2.4",
+    "pino": "^10.4.0",
     "prom-client": "^15.1.3"
   }
 }

@@ -10,7 +10,7 @@ import { convert, ffmscript } from "ffm-script";
 import { writeFile, unlink } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
+import logger from "logger.js";
 
 const bot = new Bot()
 
@@ -28,12 +28,12 @@ await bot.login({
 });
 
 bot.on("error", (err) => {
-	console.log("error!!!", err)
+	logger.error("error!!!", err)
 })
 
 
 // database operations
-const insert = db.prepare('INSERT INTO posts (post) VALUES (?)')
+const insert = db.prepare('INSERT INTO posts (post, status) VALUES (?, ?)')
 const deleteStmt = db.prepare(`DELETE FROM posts WHERE id = ?`)
 const stmt = db.prepare('SELECT COUNT(*) AS count from posts')
 const res = stmt.get()
@@ -58,41 +58,44 @@ const checkDb = async() => {
         try {
 
 		const postBuffer = await bot.post(postData, { splitLongPost: true}) // convert post data from JSON and send to bot
-                if (postBuffer.uri) { // check if post was successful
-                    console.log("posted from db", postBuffer.uri) // log post uri
+		logger.info(postBuffer)       
+         if (postBuffer.uri !== undefined) { // check if post was successful
+                    logger.info("posted from db", postBuffer.uri) // log post uri
 		    successPosts.inc()
 		    failPosts.dec()
             deleteStmt.run(id) // delete post from database so we don't keep posting it
+		lastStatus.run(post.status)
                 }
 			} catch (err) {
-				console.log(err)
+				logger.error(err)
                 if (err.cause.description.includes("blob too big")) {
-                    let postData = JSON.parse(post.post)
-                    if ('createdAt' in postData) {
+                  let postData = JSON.parse(post.post)
+                  if ('createdAt' in postData) {
 			                delete postData.createdAt
 		            }
-                    console.log("attempting to compress video blob")
-                    const inputPath = join(tmpdir(), `input-${Date.now()}.mp4`)
+                  logger.info("attempting to compress video blob")
+                   const inputPath = join(tmpdir(), `input-${Date.now()}.mp4`)
                     const outputPath = join(tmpdir(), `output-${Date.now()}.mp4`)
-                    const videoBlob = await getBlobFromURL(postData.video.data)
-                    const arrayBuffer = await videoBlob.arrayBuffer()
+                   const videoBlob = await getBlobFromURL(postData.video.data)
+                   const arrayBuffer = await videoBlob.arrayBuffer()
                     await writeFile(inputPath, Buffer.from(arrayBuffer))
                     try {
                         await convert(inputPath, outputPath, {quality: 'balanced'})
                         const blobResp = await fetch(outputPath)
                         const newBlob = await blobResp.blob()
                         const blobUrl = URL.createObjectURL(newBlob)
-                        postData.video.data = blobUrl
+                       postData.video.data = blobUrl
                         const posted = await bot.post(postData, {splitLongPost: true})
-                        console.log("posted successfully", posted.uri, postInfo)
+                        logger.info("posted successfully", posted.uri, postInfo)
                     } catch(err) {
-                        console.log(err)
+                        logger.error(err)
                     } finally {
-                    await unlink(inputPath).catch(() => {})
-                    await unlink(outputPath).catch(()=> {})
-                    successPosts.inc()
-		            failPosts.dec()
+                   await unlink(inputPath).catch(() => {})
+                   await unlink(outputPath).catch(()=> {})
+                   successPosts.inc()
+	            failPosts.dec()
                     deleteStmt.run(id)
+		lastStatus.run(post.status)
                 }
                 }
              }
@@ -105,7 +108,6 @@ const client = generator('mastodon', process.env.INSTANCE_URL, process.env.ACCES
 const stream = await client.listStreaming(process.env.LIST_ID) // ID of the list where we scrape post data
 
 let lastPostId
-
 
 const handlePost = async(status) => {
         let newPost = await getPostText(status)
@@ -124,7 +126,7 @@ const handlePost = async(status) => {
 	    delete imagePost.video
 	    imagePost.replyRef = {}
 	    postsArray.push(videoPost, imagePost)
-        } else if (createPost.video.length > 1) {
+        } else if (postInfo.video.length > 1) {
         multiPost = true
         for (let i=0; i< postInfo.video.length; i++) {
         let {...postData} = postInfo
@@ -135,76 +137,77 @@ const handlePost = async(status) => {
 } else {
     postsArray.push(postInfo)
 }
- const res = {postsArray: postsArray, status: status.id}
- return res
+ const res = {postsArray: postsArray, status: status.id }
+return res
 }
 
-
-
-
-const backFillMissed = async() => {
-    
-	console.log("checking for missed posts...")
-    const res = await client.getListTimeline(process.env.LIST_ID, {limit: 20})
+const backFillMissed = async() => {    
+	logger.info("checking for missed posts...")
+    const res = await client.getListTimeline(process.env.LIST_ID, {limit: 10})
     const chrono = res.data.reverse()
         for (const status of chrono) {
             lastPostId = getLastStatus.get(status.id) ?? undefined
             if (lastPostId) {
-                console.log(`Last post ID ${lastPostId} has already been posted.`)
+                logger.info(`Last post ID ${lastPostId.status} has already been posted.`)
                 } else {
                         let newPost = await handlePost(status)
                         newPost.postsArray.forEach(async(post) => {
                             try {
-                            const posted = await bot.post(post)
-                            successPosts.inc()
+                            const posted = await bot.post(post, {splitLongPost: true})
+        			if (posted.uri !== undefined) { 
+	                   successPosts.inc()
                             lastStatus.run(newPost.status)
-                            console.log(`Backfill post ${newPost.status} successful `, posted.uri)
+                            logger.info(`Backfill post ${newPost.status} successful `, posted.uri)
+				}
                             } catch(err) {
-                                console.error(err)
-                                failPosts.inc()
+                                logger.error(err)
+				failPosts.inc()
                                 const jsonData = JSON.stringify(post)
-                                insert.run(jsonData)
+                                insert.run(jsonData, newPost.status)
                             }
                         })
                 }
 }
 }
 
+
 const startStream = async() => {
 
-    stream.on('connect', async() => {
+    stream.on('connect', () => {
     console.log('connected to Mastodon streaming API')
     console.log('current version 2.0.5')
-    await backFillMissed()
+    backFillMissed().catch(console.error)
     }
+    
 )
+
 stream.on('update', async (status) => {
     if (status.reblog != null) {
 	status = status.reblog       
 }
-    let newPost = await handlePost(status)
-    newPost.postsArray.forEach(async(post) => {
-        try {
-                const posted = await bot.post(post)
-                successPosts.inc()
-                lastStatus.run(newPost.status)
-                console.log('Streaming post successful', posted.uri)
-                } catch(err) {
-                    console.error(err)
-                    failPosts.inc()
-                    const jsonData = JSON.stringify(post)
-                    insert.run(jsonData)
-                }
+let newPost  = await handlePost(status)
+                        newPost.postsArray.forEach(async(post) => {
+                            try {
+                            const posted = await bot.post(post, {splitLongPost: true})
+                           if (posted.uri !== undefined) {
+			     successPosts.inc()
+                            lastStatus.run(newPost.status)
+                            logger.info(`Stream post ${newPost.status} successful `, posted.uri)
+}
+                            } catch(err) {
+                                console.error(err)
+				failPosts.inc()
+                                const jsonData = JSON.stringify(post)
+                                insert.run(jsonData, newPost.status)
+                            }
 })
 })
 
 stream.on('error', (err) => {
-    console.error(err)
+    logger.error(err)
 })
     
 }
-
-
 
 startStream()
 
