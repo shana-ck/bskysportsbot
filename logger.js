@@ -16,8 +16,4 @@ const logger = pino({
   timestamp: pino.stdTimeFunctions.isoTime,
 });
 
-<<<<<<< HEAD
 export default logger;
-=======
-export default logger;
->>>>>>> 0ddd26d (updated)

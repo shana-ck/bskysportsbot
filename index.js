@@ -10,7 +10,7 @@ import { convert, ffmscript } from "ffm-script";
 import { writeFile, unlink } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import logger from "logger.js";
+import logger from "./logger.js";
 
 const bot = new Bot()
 
