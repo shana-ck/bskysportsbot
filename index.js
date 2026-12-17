@@ -5,7 +5,6 @@ import { startMetricsServer, successPosts, failPosts } from './server.js';
 import { Bot } from "@skyware/bot";
 import "dotenv/config"
 import db from "./db.js";
-import { DatabaseSync } from 'node:sqlite'
 import { convert, ffmscript } from "ffm-script";
 import { writeFile, unlink } from "node:fs/promises"
 import { tmpdir } from "node:os";
@@ -110,7 +109,7 @@ const stream = await client.listStreaming(process.env.LIST_ID) // ID of the list
 let lastPostId
 
 const handlePost = async(status) => {
-        let newPost = await getPostText(status)
+    let newPost = await getPostText(status)
     let postInfo = constructPost(newPost)
     // deal with scenarios where we need to split media attachments (videos/gifs/images) into multiple posts
     let multiPost = false
@@ -122,23 +121,48 @@ const handlePost = async(status) => {
         let { images, ...videoPost } = postInfo
         let { video, ...imagePost } = postInfo
         delete videoPost.images
-	    videoPost.video = videoPost.video[0]
+	    if (postInfo.video.length > 1) {
+        multiPost = true
+        for (let i=0; i< postInfo.video.length; i++) {
+        let {...postData} = postInfo
+        postData.video = postInfo.video[i]
+        delete postData.images
+        postsArray.push(postData)
+        }
+    } 
 	    delete imagePost.video
-	    imagePost.replyRef = {}
-	    postsArray.push(videoPost, imagePost)
+	    postsArray.push(imagePost)
         } else if (postInfo.video.length > 1) {
         multiPost = true
         for (let i=0; i< postInfo.video.length; i++) {
         let {...postData} = postInfo
         postData.video = postInfo.video[i]
+        delete postData.images
         postsArray.push(postData)
         }
     } 
 } else {
     postsArray.push(postInfo)
 }
- const res = {postsArray: postsArray, status: status.id }
-return res
+ const res = {postsArray: postsArray, status: status.id, multiPost: multiPost}
+//  console.log(res)
+ return res
+}
+
+const postThread = async(postsArray) => {
+    const refs = []
+    const thread = postsArray.postsArray
+    try {
+    let current = await bot.post(thread[0])
+    refs.push(current)
+    for (const post of thread.slice(1)) {
+        current = await current.reply(post)
+        refs.push(current)
+    }
+} catch(err) {
+    console.log(err)
+}
+    return refs
 }
 
 const backFillMissed = async() => {    
@@ -151,6 +175,11 @@ const backFillMissed = async() => {
                 logger.info(`Last post ID ${lastPostId.status} has already been posted.`)
                 } else {
                         let newPost = await handlePost(status)
+                        if (newPost.multiPost) {
+                            const posted = await postThread(newPost.postsArray)
+                            logger.info(`Backfill thread ${newPost.status} successful `, posted)
+                            lastStatus.run(newPost.status)
+                        } else {
                         newPost.postsArray.forEach(async(post) => {
                             try {
                             const posted = await bot.post(post, {splitLongPost: true})
@@ -167,6 +196,7 @@ const backFillMissed = async() => {
                             }
                         })
                 }
+            }
 }
 }
 
@@ -175,7 +205,7 @@ const startStream = async() => {
 
     stream.on('connect', () => {
     console.log('connected to Mastodon streaming API')
-    console.log('current version 2.0.5')
+    console.log('current version 2.1.5')
     backFillMissed().catch(console.error)
     }
     
@@ -186,6 +216,11 @@ stream.on('update', async (status) => {
 	status = status.reblog       
 }
 let newPost  = await handlePost(status)
+if (newPost.multiPost) {
+                            const posted = await postThread(newPost.postsArray)
+                            logger.info(`Backfill thread ${newPost.status} successful `, posted)
+                            lastStatus.run(newPost.status)
+                        } else {
                         newPost.postsArray.forEach(async(post) => {
                             try {
                             const posted = await bot.post(post, {splitLongPost: true})
@@ -201,6 +236,7 @@ let newPost  = await handlePost(status)
                                 insert.run(jsonData, newPost.status)
                             }
 })
+                        }
 })
 
 stream.on('error', (err) => {
