@@ -151,7 +151,7 @@ const handlePost = async(status) => {
 
 const postThread = async(postsArray) => {
     const refs = []
-    const thread = postsArray.postsArray
+    const thread = postsArray.postsArray ?? postsArray
     try {
     let current = await bot.post(thread[0])
     refs.push(current)
@@ -160,7 +160,7 @@ const postThread = async(postsArray) => {
         refs.push(current)
     }
 } catch(err) {
-    console.log(err)
+    logger.error(err)
 }
     return refs
 }
@@ -176,7 +176,7 @@ const backFillMissed = async() => {
                 } else {
                         let newPost = await handlePost(status)
                         if (newPost.multiPost) {
-                            const posted = await postThread(newPost.postsArray)
+                            const posted = await postThread(newPost)
                             logger.info(`Backfill thread ${newPost.status} successful `, posted)
                             lastStatus.run(newPost.status)
                         } else {
@@ -217,9 +217,14 @@ stream.on('update', async (status) => {
 }
 let newPost  = await handlePost(status)
 if (newPost.multiPost) {
-                            const posted = await postThread(newPost.postsArray)
-                            logger.info(`Backfill thread ${newPost.status} successful `, posted)
+				try {
+                            const posted = await postThread(newPost)
+                            logger.info(`Streaming thread ${newPost.status} successful `, posted)
                             lastStatus.run(newPost.status)
+				successPosts.inc()
+				} catch(err) {
+				logger.error(err)
+				}
                         } else {
                         newPost.postsArray.forEach(async(post) => {
                             try {
